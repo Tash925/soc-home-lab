@@ -1,10 +1,10 @@
 # SOC Home Lab
 
-Ingesting public Windows Security event logs into TimescaleDB (Tiger Cloud) to baseline authentication activity and detect anomalies like password spraying and brute force.
+Ingesting public Windows Security event logs into TimescaleDB to baseline authentication activity and detect anomalies like password spraying and brute force.
 
 Companion to the [Event ID Decoder](https://github.com/Tash925/event-id-decoder), which serves as this lab's reference layer.
 
-**Status:** Milestone 1 complete. Events parsed, loaded into a TimescaleDB hypertable, and investigated with SQL. Detection and baselining (Milestone 2) next.
+**Status:** Milestone 1 complete and verified on local TimescaleDB (Docker). Detection and baselining (Milestone 2) in progress.
 
 Uses public/sample datasets only.
 
@@ -64,6 +64,14 @@ Uses public/sample datasets only.
 
 These conclusions apply to the hosts and timeframe captured in this simulation dataset.
 
+### Platform Move — Tiger Cloud to Local TimescaleDB (Dec 8)
+
+- The Tiger Cloud trial ended with no free plan available, so the lab moved to **TimescaleDB 2.32.2 running in Docker** on macOS.
+- Rebuilt the database from this repo and re-ran all three queries. Results matched exactly: **7, 26, and 0 rows**.
+- The rebuild exposed two gaps, both now fixed or documented:
+  - The `create_hypertable` call had been run in the cloud console but never saved to `sql/01_create_table.sql`. It's now in the file.
+  - The parser writes Windows-style (`\r\n`) line endings. Tiger Cloud's upload tool accepted them; PostgreSQL's `\copy` did not. A cleanup step is included below until the parser is updated.
+
 ## Dataset Source
 
 **Dataset:** PurpleSharp Active Directory Playbook I  
@@ -96,7 +104,19 @@ soc-home-lab/
 
 ## Reproducing the Lab
 
-**1. Parse the dataset.** Place `purplesharp_ad_playbook_I_2020-10-22042947.json` in `data/`, then run:
+**Requirements:** Python 3 and Docker Desktop. Run all commands from the repo folder.
+
+**1. Start TimescaleDB.** Choose your own password; don't commit it.
+
+```bash
+docker run -d --name soc-timescale \
+  -p 5432:5432 \
+  -e POSTGRES_PASSWORD=choose-a-password \
+  -v soc-timescale-data:/var/lib/postgresql/data \
+  timescale/timescaledb:latest-pg17
+```
+
+**2. Parse the dataset.** Place `purplesharp_ad_playbook_I_2020-10-22042947.json` in `data/`, then run:
 
 ```bash
 python3 scripts/parse_security_events.py
@@ -104,20 +124,37 @@ python3 scripts/parse_security_events.py
 
 This generates `data/security_events.csv`.
 
-**2. Rename the CSV header to match the table.** (Mac syntax; on Linux, use `sed -i` without `''`.)
+**3. Prepare the CSV.** Rename the header to match the table, then strip Windows line endings. (Mac `sed` syntax; on Linux, use `sed -i` without `''`.)
 
 ```bash
 sed -i '' '1s/.*/event_time,event_id,source_name,hostname,target_user_name,subject_user_name,ip_address,logon_type,status,sub_status,workstation_name,process_name/' data/security_events.csv
+tr -d '\r' < data/security_events.csv > data/security_events_lf.csv
 ```
 
-**3. Create the table.** Run `sql/01_create_table.sql` in your TimescaleDB instance.
+**4. Create the table and hypertable.**
 
-**4. Import the CSV** into `security_events` (Tiger Cloud console: Upload CSV → *Ingest data to an existing table*, with Skip header on).
+```bash
+docker exec -i soc-timescale psql -U postgres < sql/01_create_table.sql
+```
 
-**5. Run the queries** in `sql/02`–`04`. Each file lists its expected result.
+**5. Load the data.** Expect `COPY 2843`.
+
+```bash
+docker cp data/security_events_lf.csv soc-timescale:/tmp/security_events.csv
+docker exec -it soc-timescale psql -U postgres -c "\copy security_events FROM '/tmp/security_events.csv' WITH (FORMAT csv, HEADER true)"
+```
+
+**6. Run the queries.** Each file lists its expected result (7, 26, and 0 rows).
+
+```bash
+docker exec -i soc-timescale psql -U postgres < sql/02_spray_failed_logons.sql
+docker exec -i soc-timescale psql -U postgres < sql/03_logon_timeline.sql
+docker exec -i soc-timescale psql -U postgres < sql/04_spray_outcome.sql
+```
 
 ## Next Steps — Milestone 2
 
+- Update the parser to write snake_case headers and Unix line endings, removing step 3.
 - Build continuous aggregates for authentication activity.
 - Explore statistical baselining for failed-logon spikes.
 - Visualize logon trends in Grafana.
