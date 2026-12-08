@@ -14,3 +14,5 @@ CREATE TABLE IF NOT EXISTS security_events (
     process_name TEXT
 );
 
+SELECT create_hypertable('security_events', by_range('event_time'), if_not_exists => TRUE);
+
